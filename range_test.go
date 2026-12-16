@@ -5,6 +5,7 @@ package roaring
 
 import (
 	"sort"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -458,7 +459,9 @@ func TestRangeStop(t *testing.T) {
 		{"run", newRun(1, 2, 3)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			rb, _ := bitmapWith(tt.c)
+			rb := New()
+			rb.ctrAdd(0, 0, tt.c)
+			before := rb.ToBytes()
 			var got []uint32
 
 			rb.Range(func(x uint32) bool {
@@ -467,6 +470,7 @@ func TestRangeStop(t *testing.T) {
 			})
 
 			assert.Equal(t, []uint32{1, 2}, got)
+			assert.Equal(t, before, rb.ToBytes())
 		})
 	}
 }
@@ -479,7 +483,16 @@ func TestRangeBitmapMutation(t *testing.T) {
 	clone := rb.Clone(nil)
 	before := rb.Count()
 
-	rb.Range(func(uint32) bool { return true })
+	var readers sync.WaitGroup
+	readers.Go(func() {
+		rb.Range(func(uint32) bool { return true })
+	})
+	readers.Go(func() {
+		assert.True(t, rb.Contains(14997))
+	})
+	readers.Wait()
+
+	assert.Equal(t, typeBitmap, rb.containers[0].Type)
 	rb.Set(60000)
 
 	assert.Equal(t, before+1, rb.Count())
