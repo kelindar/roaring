@@ -6,6 +6,7 @@ package roaring
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"unsafe"
 )
@@ -59,8 +60,7 @@ func (rb *Bitmap) WriteTo(w io.Writer) (int64, error) {
 			sizeBytes = uint32(len(payload)) * 2
 		case typeBitmap:
 			payload = c.Data[:4096] // Bitmap containers always have a fixed size of 4096 uint16s
-			// The payload size is fixed, so use the high bits to persist the
-			// cardinality and avoid recounting every bitmap while decoding.
+			// The high bits store the cardinality for validation on read.
 			sizeBytes = uint32(len(payload))*2 | c.Size<<bitmapCardShift
 		case typeRun:
 			payload = c.Data[:len(c.Data)]
@@ -103,7 +103,8 @@ func (rb *Bitmap) serializedSize() int {
 	return size
 }
 
-// ReadFrom reads the bitmap from a reader
+// ReadFrom replaces the bitmap with the decoded values. On error it leaves
+// the bitmap empty and returns the number of bytes consumed.
 func (rb *Bitmap) ReadFrom(r io.Reader) (int64, error) {
 	rb.Clear()
 	rb.scratch = nil
@@ -120,11 +121,13 @@ func (rb *Bitmap) ReadFrom(r io.Reader) (int64, error) {
 	if count > 1<<16 {
 		return n, io.ErrUnexpectedEOF
 	}
-	if cap(rb.containers) < int(count) {
-		rb.containers = make([]container, 0, count)
+	// Publish the containers only after all payloads are in place.
+	containers, index := rb.containers, rb.index
+	if cap(containers) < int(count) {
+		containers = make([]container, 0, count)
 	}
-	if cap(rb.index) < int(count) {
-		rb.index = make([]uint16, 0, count)
+	if cap(index) < int(count) {
+		index = make([]uint16, 0, count)
 	}
 	type payloadRange struct {
 		start int
@@ -183,47 +186,39 @@ func (rb *Bitmap) ReadFrom(r io.Reader) (int64, error) {
 		storage = storage[:start+len(payload)]
 		ranges = append(ranges, payloadRange{start: start, end: len(storage)})
 
+		var sz uint32
 		switch typ {
 		case typeArray:
-			rb.ctrAdd(key, len(rb.containers), &container{
-				Type: typ,
-				Size: uint32(len(payload)),
-			})
+			sz = uint32(len(payload))
 		case typeBitmap:
-			if len(payload) != 4096 {
+			if len(payload) != bitmapSize {
 				return n, io.ErrUnexpectedEOF
 			}
 
-			// Older streams did not persist cardinality; retain the fallback.
-			sz := cardinality
-			if sz == 0 {
-				sz = uint32(asBitmap(payload).Count())
+			// Older streams omit the cardinality.
+			sz = uint32(asBitmap(payload).Count())
+			if cardinality != 0 && cardinality != sz {
+				return n, errors.New("roaring: bitmap cardinality mismatch")
 			}
-			rb.ctrAdd(key, len(rb.containers), &container{
-				Type: typ,
-				Size: sz,
-			})
 		case typeRun:
 			if len(payload)%2 != 0 {
 				return n, io.ErrUnexpectedEOF
 			}
 
 			// Calculate run cardinality
-			sz := uint32(0)
 			for i := 0; i+1 < len(payload); i += 2 {
 				sz += uint32(payload[i+1]-payload[i]) + 1
 			}
-			rb.ctrAdd(key, len(rb.containers), &container{
-				Type: typ,
-				Size: sz,
-			})
 		default:
 			return n, io.ErrUnexpectedEOF
 		}
+		containers = append(containers, container{Type: typ, Size: sz})
+		index = append(index, key)
 	}
 	for i, span := range ranges {
-		rb.containers[i].Data = storage[span.start:span.end:span.end]
+		containers[i].Data = storage[span.start:span.end:span.end]
 	}
+	rb.containers, rb.index = containers, index
 	return n, nil
 }
 

@@ -5,7 +5,8 @@ package roaring
 
 import "math/bits"
 
-// Range calls the given function for each value in the bitmap
+// Range visits values in ascending order without changing the bitmap.
+// Iteration stops when fn returns false.
 func (rb *Bitmap) Range(fn func(x uint32) bool) {
 	for i := range rb.containers {
 		c := &rb.containers[i]
@@ -17,17 +18,9 @@ func (rb *Bitmap) Range(fn func(x uint32) bool) {
 				return
 			}
 		case typeBitmap:
-			// ponytail: materialize once for callback-heavy ranges; this avoids a
-			// second cache and its mutation-invalidation path.
-			if c.Size < 1<<16 {
-				c.bmpToArr()
-				if !rangeArray(c.Data, base, fn) {
-					return
-				}
-			} else if !rangeBitmap(c.bmp(), base, fn) {
+			if !rangeBitmap(c.bmp(), base, fn) {
 				return
 			}
-
 		case typeRun:
 			if !rangeRun(c.Data, base, fn) {
 				return

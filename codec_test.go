@@ -169,18 +169,38 @@ func TestCodec_BigEndian(t *testing.T) {
 }
 
 func TestCodecCounts(t *testing.T) {
-	bm := bitmapOf(1, 2)
+	bm := bitmapOf(1, 2, 1<<16)
 	encoded := bm.ToBytes()
 	for cut := 0; cut < len(encoded); cut++ {
 		n, err := bm.WriteTo(&shortWriter{remaining: cut})
 		assert.Equal(t, int64(cut), n)
 		assert.ErrorIs(t, err, io.ErrShortWrite)
 
-		n, err = New().ReadFrom(bytes.NewReader(encoded[:cut]))
+		dst := bitmapOf(42)
+		n, err = dst.ReadFrom(bytes.NewReader(encoded[:cut]))
 		assert.Equal(t, int64(cut), n)
 		assert.Error(t, err)
+		assert.Zero(t, dst.Count())
+		dst.Set(1)
+		assert.Equal(t, 1, dst.Count())
 	}
 }
+
+func TestCodecCardinality(t *testing.T) {
+	payload := make([]byte, bitmapSize*2)
+	payload[0] = 3
+	for _, count := range []uint32{0, 1, 2, 3} {
+		data := codecRecord(typeBitmap, uint32(len(payload))|count<<bitmapCardShift, payload)
+		bm, err := ReadFrom(bytes.NewReader(data))
+		if count == 0 || count == 2 {
+			assert.NoError(t, err)
+			assert.Equal(t, 2, bm.Count())
+		} else {
+			assert.Error(t, err)
+		}
+	}
+}
+
 func TestCodecErrors(t *testing.T) {
 	t.Run("write error", func(t *testing.T) {
 		_, err := bitmapOf(1).WriteTo(errWriter{})
