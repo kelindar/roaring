@@ -3,7 +3,7 @@ module github.com/kelindar/roaring
 go 1.27.0
 
 require (
-	github.com/kelindar/bitmap v1.6.0
+	github.com/kelindar/bitmap v1.6.1
 	github.com/stretchr/testify v1.12.1
 )
 
